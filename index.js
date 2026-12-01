@@ -3,11 +3,11 @@
 // 入口注入魔法棒菜单（#extensionsMenu），可选注入 QR 栏快捷日志按钮（#qr--bar）
 
 (() => {
-  const VERSION = '1.6.2';
+  const VERSION = '1.7.0';
   const STORAGE_KEY = 'ctx2tool_settings_v1';
   const MAX_PROMPT_LOGS = 5;
 
-  const DEFAULT_CONFIG = {
+  const DEFAULT_PACK_CONFIG = {
     enabled: true,
     mode: 'all_with_placeholder', // 'all_with_placeholder' | 'all' | 'all_copy_last' | 'system_only'
     placeholderRole: 'user', // 'user' | 'system' | 'assistant'
@@ -19,8 +19,31 @@
     enableLog: true,
     showQrLogBtn: false,
     showToast: true,
-    theme: 'dark', // 'dark' | 'light'
   };
+
+  const DEFAULT_RETRY_CONFIG = {
+    retryEnabled: false,
+    retryMaxCount: 3,
+    retryDelaySec: 3,
+    retryOn429: true,
+    retryOn499: true,
+    retryOn500: true,
+    retryOn5xx: true, // 502 / 503 / 504
+    retryOnNetwork: true, // 超时 / 断网
+    retryOnEmpty: true, // 空回复
+    retryCustomKeywords: '', // 逗号分隔，匹配弹窗与接口报错文本
+    retryOnShort: false,
+    retryShortThreshold: 100,
+    retryShortUnit: 'token', // 'token' | 'char'
+    retryIgnoreThink: true,
+    retryThinkTags: 'think,thinking,thought',
+  };
+
+  const DEFAULT_CONFIG = Object.assign(
+    { theme: 'dark' },
+    DEFAULT_PACK_CONFIG,
+    DEFAULT_RETRY_CONFIG,
+  );
 
   const ICON_SUN =
     '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path></svg>';
@@ -245,9 +268,63 @@
         box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
       }
 
-      #ctx2tool-tab-settings {
+      #ctx2tool-tab-settings,
+      #ctx2tool-tab-retry {
         overflow-y: auto;
         min-height: 0;
+      }
+
+      #ctx2tool-panel .c2t-grid-2 {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 10px;
+        margin-bottom: 10px;
+      }
+
+      #ctx2tool-panel .c2t-inline-group {
+        display: flex;
+        gap: 8px;
+        align-items: center;
+      }
+
+      #ctx2tool-panel .c2t-inline-group .c2t-input {
+        flex: 1;
+        min-width: 0;
+      }
+
+      #ctx2tool-panel .c2t-inline-group .c2t-select {
+        width: 96px;
+        flex-shrink: 0;
+      }
+
+      #ctx2tool-panel .c2t-chip-group {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+
+      #ctx2tool-panel .c2t-chip {
+        padding: 5px 10px;
+        border-radius: 999px;
+        border: 1px solid var(--c2t-border);
+        background: var(--c2t-surface);
+        color: var(--c2t-muted);
+        font-size: 12px;
+        cursor: pointer;
+        user-select: none;
+        transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+      }
+
+      #ctx2tool-panel .c2t-chip.active {
+        background: var(--c2t-accent);
+        border-color: var(--c2t-accent);
+        color: var(--c2t-accent-text);
+      }
+
+      #ctx2tool-panel .c2t-divider {
+        height: 1px;
+        background: var(--c2t-border);
+        margin: 8px 0;
       }
 
       #ctx2tool-panel .c2t-row {
@@ -644,6 +721,32 @@
     enableLogEl.checked = !!CONFIG.enableLog;
     showQrEl.checked = !!CONFIG.showQrLogBtn;
     showToastEl.checked = !!CONFIG.showToast;
+
+    // 同步自动重入模块 UI
+    const retryEnabledEl = parentDoc.getElementById('ctx2tool-retry-enabled');
+    if (retryEnabledEl) {
+      retryEnabledEl.checked = !!CONFIG.retryEnabled;
+      parentDoc.getElementById('ctx2tool-retry-max').value = CONFIG.retryMaxCount;
+      parentDoc.getElementById('ctx2tool-retry-delay').value = CONFIG.retryDelaySec;
+      parentDoc.getElementById('ctx2tool-retry-keywords').value = CONFIG.retryCustomKeywords || '';
+      const shortOnEl = parentDoc.getElementById('ctx2tool-retry-short');
+      shortOnEl.checked = !!CONFIG.retryOnShort;
+      parentDoc.getElementById('ctx2tool-short-wrap').style.display = CONFIG.retryOnShort ? 'block' : 'none';
+      parentDoc.getElementById('ctx2tool-retry-short-val').value = CONFIG.retryShortThreshold;
+      parentDoc.getElementById('ctx2tool-retry-short-unit').value = CONFIG.retryShortUnit || 'token';
+      const ignoreThinkEl = parentDoc.getElementById('ctx2tool-retry-ignore-think');
+      ignoreThinkEl.checked = CONFIG.retryIgnoreThink !== false;
+      parentDoc.getElementById('ctx2tool-think-wrap').style.display =
+        CONFIG.retryIgnoreThink !== false ? 'block' : 'none';
+      parentDoc.getElementById('ctx2tool-retry-think-tags').value =
+        CONFIG.retryThinkTags ?? DEFAULT_RETRY_CONFIG.retryThinkTags;
+
+      parentDoc.querySelectorAll('#ctx2tool-retry-chips .c2t-chip').forEach((chip) => {
+        const key = chip.getAttribute('data-retry-key');
+        chip.classList.toggle('active', !!CONFIG[key]);
+      });
+    }
+
     applyTheme(CONFIG.theme);
     updateWandLabel();
   }
@@ -652,19 +755,26 @@
     activeTab = tab;
     const panel = parentDoc.getElementById('ctx2tool-panel');
     const settingsBody = parentDoc.getElementById('ctx2tool-tab-settings');
+    const retryBody = parentDoc.getElementById('ctx2tool-tab-retry');
     const logsBody = parentDoc.getElementById('ctx2tool-tab-logs');
     const btnSettings = parentDoc.getElementById('ctx2tool-tabbtn-settings');
+    const btnRetry = parentDoc.getElementById('ctx2tool-tabbtn-retry');
     const btnLogs = parentDoc.getElementById('ctx2tool-tabbtn-logs');
-    if (!settingsBody || !logsBody || !panel) return;
+    if (!settingsBody || !retryBody || !logsBody || !panel) return;
 
     const isSettings = tab === 'settings';
-    panel.classList.toggle('logs-mode', !isSettings);
-    settingsBody.style.display = isSettings ? 'block' : 'none';
-    logsBody.style.display = isSettings ? 'none' : 'flex';
-    btnSettings.classList.toggle('active', isSettings);
-    btnLogs.classList.toggle('active', !isSettings);
+    const isRetry = tab === 'retry';
+    const isLogs = tab === 'logs';
 
-    if (!isSettings) renderLogView();
+    panel.classList.toggle('logs-mode', isLogs);
+    settingsBody.style.display = isSettings ? 'block' : 'none';
+    retryBody.style.display = isRetry ? 'block' : 'none';
+    logsBody.style.display = isLogs ? 'flex' : 'none';
+    btnSettings.classList.toggle('active', isSettings);
+    btnRetry.classList.toggle('active', isRetry);
+    btnLogs.classList.toggle('active', isLogs);
+
+    if (isLogs) renderLogView();
   }
 
   function injectWandMenuItem(retry = 0) {
@@ -729,7 +839,8 @@
       </div>
 
       <div class="c2t-tabs">
-        <button id="ctx2tool-tabbtn-settings" class="c2t-tab-btn" type="button">配置</button>
+        <button id="ctx2tool-tabbtn-settings" class="c2t-tab-btn" type="button">打包</button>
+        <button id="ctx2tool-tabbtn-retry" class="c2t-tab-btn" type="button">重入</button>
         <button id="ctx2tool-tabbtn-logs" class="c2t-tab-btn" type="button">日志</button>
       </div>
 
@@ -824,6 +935,85 @@
         </div>
       </div>
 
+      <div id="ctx2tool-tab-retry" style="display:none;">
+        <div class="c2t-row">
+          <span>启用自动重入</span>
+          <label class="c2t-switch">
+            <input id="ctx2tool-retry-enabled" type="checkbox" />
+            <span class="c2t-slider"></span>
+          </label>
+        </div>
+
+        <div class="c2t-grid-2" style="margin-top:6px;">
+          <div>
+            <label class="c2t-label" for="ctx2tool-retry-max">最大重试次数</label>
+            <input id="ctx2tool-retry-max" class="c2t-input" type="number" min="1" max="20" step="1" />
+          </div>
+          <div>
+            <label class="c2t-label" for="ctx2tool-retry-delay">重试延迟 (秒)</label>
+            <input id="ctx2tool-retry-delay" class="c2t-input" type="number" min="1" max="60" step="1" />
+          </div>
+        </div>
+
+        <div class="c2t-field">
+          <label class="c2t-label">报错触发条件</label>
+          <div id="ctx2tool-retry-chips" class="c2t-chip-group">
+            <button type="button" class="c2t-chip" data-retry-key="retryOn429">429 限流</button>
+            <button type="button" class="c2t-chip" data-retry-key="retryOn499">499 中断</button>
+            <button type="button" class="c2t-chip" data-retry-key="retryOn500">500</button>
+            <button type="button" class="c2t-chip" data-retry-key="retryOn5xx">502/503/504</button>
+            <button type="button" class="c2t-chip" data-retry-key="retryOnNetwork">超时/断网</button>
+            <button type="button" class="c2t-chip" data-retry-key="retryOnEmpty">空回复</button>
+          </div>
+        </div>
+
+        <div class="c2t-field">
+          <label class="c2t-label" for="ctx2tool-retry-keywords">自定义报错关键词</label>
+          <input id="ctx2tool-retry-keywords" class="c2t-input" type="text" placeholder="逗号分隔，匹配弹窗与接口报错文本" />
+        </div>
+
+        <div class="c2t-divider"></div>
+
+        <div class="c2t-row">
+          <span>回复过短时自动重入</span>
+          <label class="c2t-switch">
+            <input id="ctx2tool-retry-short" type="checkbox" />
+            <span class="c2t-slider"></span>
+          </label>
+        </div>
+
+        <div id="ctx2tool-short-wrap" style="display:none;">
+          <div class="c2t-field" style="margin-top:4px;">
+            <label class="c2t-label" for="ctx2tool-retry-short-val">触发阈值（少于此值重入）</label>
+            <div class="c2t-inline-group">
+              <input id="ctx2tool-retry-short-val" class="c2t-input" type="number" min="1" max="100000" step="10" />
+              <select id="ctx2tool-retry-short-unit" class="c2t-select">
+                <option value="token">Token</option>
+                <option value="char">字符</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="c2t-row">
+            <span>忽略思考标签内容</span>
+            <label class="c2t-switch">
+              <input id="ctx2tool-retry-ignore-think" type="checkbox" />
+              <span class="c2t-slider"></span>
+            </label>
+          </div>
+
+          <div id="ctx2tool-think-wrap" class="c2t-field" style="margin-top:4px;">
+            <label class="c2t-label" for="ctx2tool-retry-think-tags">思考标签名（逗号分隔）</label>
+            <input id="ctx2tool-retry-think-tags" class="c2t-input" type="text" placeholder="如 think,thinking,thought,cot" />
+          </div>
+        </div>
+
+        <div class="c2t-actions">
+          <button id="ctx2tool-retry-save" class="c2t-btn-primary" type="button">保存</button>
+          <button id="ctx2tool-retry-reset" class="c2t-btn-secondary" type="button">重置</button>
+        </div>
+      </div>
+
       <div id="ctx2tool-tab-logs">
         <div class="c2t-log-bar">
           <div id="ctx2tool-log-pills" class="c2t-log-pills"></div>
@@ -849,6 +1039,7 @@
     };
 
     parentDoc.getElementById('ctx2tool-tabbtn-settings').onclick = () => switchTab('settings');
+    parentDoc.getElementById('ctx2tool-tabbtn-retry').onclick = () => switchTab('retry');
     parentDoc.getElementById('ctx2tool-tabbtn-logs').onclick = () => switchTab('logs');
 
     parentDoc.getElementById('ctx2tool-info-btn').onclick = () => {
@@ -922,14 +1113,75 @@
     };
 
     parentDoc.getElementById('ctx2tool-reset').onclick = () => {
-      try {
-        storage.removeItem(STORAGE_KEY);
-      } catch (_) {}
-      CONFIG = Object.assign({}, DEFAULT_CONFIG);
+      CONFIG = Object.assign({}, CONFIG, DEFAULT_PACK_CONFIG);
+      saveConfig(CONFIG);
       syncSettingsUI();
       syncQrLogBtn();
       if (typeof toastr !== 'undefined') {
-        toastr.info('已重置', `ContextToTool v${VERSION}`);
+        toastr.info('打包配置已重置', `ContextToTool v${VERSION}`);
+      }
+    };
+
+    // 自动重入 Tab 交互绑定
+    parentDoc.querySelectorAll('#ctx2tool-retry-chips .c2t-chip').forEach((chip) => {
+      chip.onclick = () => {
+        chip.classList.toggle('active');
+      };
+    });
+
+    parentDoc.getElementById('ctx2tool-retry-short').onchange = (e) => {
+      const wrap = parentDoc.getElementById('ctx2tool-short-wrap');
+      if (wrap) wrap.style.display = e.target.checked ? 'block' : 'none';
+    };
+
+    parentDoc.getElementById('ctx2tool-retry-ignore-think').onchange = (e) => {
+      const wrap = parentDoc.getElementById('ctx2tool-think-wrap');
+      if (wrap) wrap.style.display = e.target.checked ? 'block' : 'none';
+    };
+
+    parentDoc.getElementById('ctx2tool-retry-save').onclick = () => {
+      const maxCount = Math.min(20, Math.max(1, parseInt(parentDoc.getElementById('ctx2tool-retry-max').value, 10) || 3));
+      const delaySec = Math.min(60, Math.max(1, parseInt(parentDoc.getElementById('ctx2tool-retry-delay').value, 10) || 3));
+      const shortVal = Math.max(1, parseInt(parentDoc.getElementById('ctx2tool-retry-short-val').value, 10) || 100);
+
+      const chipFlags = {};
+      parentDoc.querySelectorAll('#ctx2tool-retry-chips .c2t-chip').forEach((chip) => {
+        const key = chip.getAttribute('data-retry-key');
+        if (key) chipFlags[key] = chip.classList.contains('active');
+      });
+
+      CONFIG = Object.assign(
+        {},
+        CONFIG,
+        {
+          retryEnabled: parentDoc.getElementById('ctx2tool-retry-enabled').checked,
+          retryMaxCount: maxCount,
+          retryDelaySec: delaySec,
+          retryCustomKeywords: (parentDoc.getElementById('ctx2tool-retry-keywords').value || '').trim(),
+          retryOnShort: parentDoc.getElementById('ctx2tool-retry-short').checked,
+          retryShortThreshold: shortVal,
+          retryShortUnit: parentDoc.getElementById('ctx2tool-retry-short-unit').value || 'token',
+          retryIgnoreThink: parentDoc.getElementById('ctx2tool-retry-ignore-think').checked,
+          retryThinkTags: (parentDoc.getElementById('ctx2tool-retry-think-tags').value || '').trim(),
+        },
+        chipFlags,
+      );
+
+      if (!CONFIG.retryEnabled) cancelPendingRetry(true);
+      saveConfig(CONFIG);
+      syncSettingsUI();
+      if (typeof toastr !== 'undefined') {
+        toastr.success('自动重入配置已保存', `ContextToTool v${VERSION}`);
+      }
+    };
+
+    parentDoc.getElementById('ctx2tool-retry-reset').onclick = () => {
+      cancelPendingRetry(true);
+      CONFIG = Object.assign({}, CONFIG, DEFAULT_RETRY_CONFIG);
+      saveConfig(CONFIG);
+      syncSettingsUI();
+      if (typeof toastr !== 'undefined') {
+        toastr.info('自动重入配置已重置', `ContextToTool v${VERSION}`);
       }
     };
 
@@ -939,11 +1191,496 @@
     switchTab('settings');
   }
 
-  const genStartHandler = (type) => {
+  // ==================== 自动重入模块 ====================
+  const retryState = {
+    inGen: false,
+    isQuiet: false,
+    userAborted: false,
+    isAutoRetrying: false,
+    count: 0,
+    timer: null,
+    fallbackTimer: null,
+    genId: 0,
+    settledGenId: -1,
+    lastGenEndedAt: 0,
+    capturedErrors: [],
+    shortCheckResult: null,
+    shortCheckPromise: null,
+  };
+
+  function getStContext() {
+    try {
+      return parentWin.SillyTavern?.getContext?.() || null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function getStChat() {
+    const ctx = getStContext();
+    return Array.isArray(ctx?.chat) ? ctx.chat : [];
+  }
+
+  function isStGenerating() {
+    const stopBtn = parentDoc.getElementById('mes_stop');
+    if (stopBtn) {
+      const style = parentWin.getComputedStyle(stopBtn);
+      if (style.display !== 'none' && style.visibility !== 'hidden') return true;
+    }
+    return false;
+  }
+
+  function cancelPendingRetry(resetCount = false) {
+    if (retryState.timer) {
+      clearTimeout(retryState.timer);
+      retryState.timer = null;
+    }
+    if (retryState.fallbackTimer) {
+      clearTimeout(retryState.fallbackTimer);
+      retryState.fallbackTimer = null;
+    }
+    if (resetCount) {
+      retryState.count = 0;
+      retryState.isAutoRetrying = false;
+    }
+  }
+
+  function extractStatusCode(text) {
+    const m = String(text || '').match(/\b(429|499|500|502|503|504)\b/);
+    return m ? Number(m[1]) : 0;
+  }
+
+  function recordRetryError(status, text, source) {
+    if (!CONFIG.retryEnabled || retryState.isQuiet) return;
+    const withinWindow = retryState.inGen || Date.now() - retryState.lastGenEndedAt < 600;
+    if (!withinWindow) return;
+    const str = String(text || '').trim();
+    const code = Number(status) || extractStatusCode(str);
+    retryState.capturedErrors.push({ status: code, text: str, source });
+  }
+
+  function stripThinkTags(text, tagListStr) {
+    let out = String(text || '');
+    const tags = String(tagListStr || '')
+      .split(/[,，]/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    for (const tag of tags) {
+      const escaped = tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const pairedRe = new RegExp(`<${escaped}(?:\\s[^>]*)?>[\\s\\S]*?<\\/${escaped}>`, 'gi');
+      out = out.replace(pairedRe, '');
+      const unclosedRe = new RegExp(`<${escaped}(?:\\s[^>]*)?>[\\s\\S]*$`, 'i');
+      out = out.replace(unclosedRe, '');
+    }
+    return out.trim();
+  }
+
+  async function countTextLength(text, unit) {
+    if (unit === 'char') return text.length;
+    try {
+      const ctx = getStContext();
+      if (typeof ctx?.getTokenCountAsync === 'function') {
+        const n = await ctx.getTokenCountAsync(text);
+        if (typeof n === 'number' && !Number.isNaN(n)) return n;
+      }
+      if (typeof parentWin.getTokenCountAsync === 'function') {
+        const n = await parentWin.getTokenCountAsync(text);
+        if (typeof n === 'number' && !Number.isNaN(n)) return n;
+      }
+    } catch (_) {}
+    // 兜底估算：CJK 字符约 1 token/字，其他字符约 4 字符/token
+    const cjk = (text.match(/[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/g) || []).length;
+    const nonCjk = text.length - cjk;
+    return Math.ceil(cjk + nonCjk / 4);
+  }
+
+  function matchErrorReason(errors) {
+    if (!Array.isArray(errors) || errors.length === 0) return null;
+
+    const customKeywords = String(CONFIG.retryCustomKeywords || '')
+      .split(/[,，]/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    for (const err of errors) {
+      const code = Number(err.status) || 0;
+      const raw = String(err.text || '');
+      const lower = raw.toLowerCase();
+
+      if (CONFIG.retryOn429) {
+        if (
+          code === 429 ||
+          /\b429\b/.test(lower) ||
+          lower.includes('too many requests') ||
+          lower.includes('rate limit') ||
+          lower.includes('rate_limit') ||
+          lower.includes('quota exceeded') ||
+          lower.includes('resource_exhausted')
+        ) {
+          return 'HTTP 429 限流';
+        }
+      }
+
+      if (CONFIG.retryOn499) {
+        if (
+          code === 499 ||
+          /\b499\b/.test(lower) ||
+          lower.includes('context canceled') ||
+          lower.includes('client closed request')
+        ) {
+          return 'HTTP 499 中断';
+        }
+      }
+
+      if (CONFIG.retryOn500) {
+        if (code === 500 || /\b500\b/.test(lower) || lower.includes('internal server error')) {
+          return 'HTTP 500 错误';
+        }
+      }
+
+      if (CONFIG.retryOn5xx) {
+        if (
+          code === 502 ||
+          code === 503 ||
+          code === 504 ||
+          /\b(502|503|504)\b/.test(lower) ||
+          lower.includes('bad gateway') ||
+          lower.includes('service unavailable') ||
+          lower.includes('gateway timeout') ||
+          lower.includes('overloaded')
+        ) {
+          return `HTTP ${code || '5xx'} 网关/服务异常`;
+        }
+      }
+
+      if (CONFIG.retryOnNetwork) {
+        if (
+          err.source === 'network' ||
+          lower.includes('failed to fetch') ||
+          lower.includes('networkerror') ||
+          lower.includes('network error') ||
+          lower.includes('econnreset') ||
+          lower.includes('etimedout') ||
+          lower.includes('timed out') ||
+          lower.includes('timeout') ||
+          lower.includes('socket hang up') ||
+          lower.includes('load failed')
+        ) {
+          return '网络超时/断连';
+        }
+      }
+
+      if (CONFIG.retryOnEmpty) {
+        if (
+          lower.includes('empty response') ||
+          lower.includes('returned empty') ||
+          lower.includes('no candidates') ||
+          lower.includes('prohibited_content') ||
+          lower.includes('content_filter') ||
+          raw.includes('空回复')
+        ) {
+          return '空回复/拦截';
+        }
+      }
+
+      for (const kw of customKeywords) {
+        if (lower.includes(kw.toLowerCase())) {
+          return `命中关键词: ${kw}`;
+        }
+      }
+    }
+
+    return null;
+  }
+
+  async function executeRetryAction() {
+    const chat = getStChat();
+    const lastMsg = chat.length > 0 ? chat[chat.length - 1] : null;
+    const needFreshGenerate = !lastMsg || !!lastMsg.is_user;
+
+    if (needFreshGenerate) {
+      // AI 尚未落楼层（最后一条是用户消息），直接触发生成，不误删上一轮 AI 回复
+      if (typeof triggerSlash === 'function') {
+        await triggerSlash('/trigger');
+        return;
+      }
+      const ctx = getStContext();
+      if (typeof ctx?.generate === 'function') {
+        await ctx.generate('normal');
+        return;
+      }
+      parentDoc.getElementById('option_continue')?.click();
+    } else {
+      // 已有 AI 回复（过短/空回复/原本就在重生成），触发重生成
+      if (typeof triggerSlash === 'function') {
+        await triggerSlash('/regenerate');
+        return;
+      }
+      const ctx = getStContext();
+      if (typeof ctx?.regenerate === 'function') {
+        await ctx.regenerate();
+        return;
+      }
+      parentDoc.getElementById('option_regenerate')?.click();
+    }
+  }
+
+  async function evaluateRetry(targetGenId) {
+    if (targetGenId !== retryState.genId) return;
+    if (retryState.settledGenId === targetGenId) return;
+    retryState.settledGenId = targetGenId;
+    retryState.inGen = false;
+
+    if (!CONFIG.retryEnabled || retryState.isQuiet || retryState.userAborted) return;
+
+    if (retryState.shortCheckPromise) {
+      try {
+        await Promise.race([
+          retryState.shortCheckPromise,
+          new Promise((resolve) => setTimeout(resolve, 1500)),
+        ]);
+      } catch (_) {}
+    }
+
+    if (targetGenId !== retryState.genId || retryState.userAborted) return;
+
+    const errReason = matchErrorReason(retryState.capturedErrors);
+    const shortReason = retryState.shortCheckResult?.trigger ? retryState.shortCheckResult.reason : null;
+    const reason = errReason || shortReason;
+
+    if (!reason) {
+      // 本轮正常完成，重置连续重入计数
+      retryState.count = 0;
+      retryState.isAutoRetrying = false;
+      return;
+    }
+
+    const maxCount = Math.max(1, Number(CONFIG.retryMaxCount) || 3);
+    if (retryState.count >= maxCount) {
+      const msg = `已达最大重入次数 (${maxCount})，停止重试 · ${reason}`;
+      addPromptLog({ level: 'ERR', summary: msg, meta: `原因: ${reason}`, fullPrompt: msg });
+      if (typeof toastr !== 'undefined') {
+        toastr.warning(msg, `ContextToTool v${VERSION}`);
+      }
+      retryState.count = 0;
+      retryState.isAutoRetrying = false;
+      return;
+    }
+
+    const delaySec = Math.max(1, Number(CONFIG.retryDelaySec) || 3);
+    const nextAttempt = retryState.count + 1;
+    const notice = `${reason}，${delaySec} 秒后第 ${nextAttempt}/${maxCount} 次重入`;
+    addPromptLog({
+      level: 'RETRY',
+      summary: notice,
+      meta:
+        `重入次数: ${nextAttempt}/${maxCount} | 延迟: ${delaySec}s\n` +
+        `原因: ${reason}\n` +
+        `捕获报错:\n${retryState.capturedErrors.map((e) => `[${e.source}${e.status ? ' ' + e.status : ''}] ${e.text}`).join('\n') || '无'}`,
+      fullPrompt: notice,
+    });
+    if (CONFIG.showToast && typeof toastr !== 'undefined') {
+      toastr.info(notice, `ContextToTool v${VERSION}`);
+    }
+
+    cancelPendingRetry(false);
+    retryState.timer = setTimeout(async () => {
+      retryState.timer = null;
+      if (!CONFIG.retryEnabled || retryState.userAborted || targetGenId !== retryState.genId) return;
+      if (isStGenerating()) return;
+
+      retryState.count = nextAttempt;
+      retryState.isAutoRetrying = true;
+      try {
+        await executeRetryAction();
+      } catch (e) {
+        retryState.isAutoRetrying = false;
+        const errText = e?.message || String(e);
+        addPromptLog({ level: 'ERR', summary: `自动重入失败: ${errText}`, meta: '', fullPrompt: errText });
+      }
+    }, delaySec * 1000);
+  }
+
+  // 拦截 fetch：捕获生成接口的 HTTP 状态码和网络异常
+  const origFetch = parentWin.fetch;
+  let wrappedFetch = null;
+  if (typeof origFetch === 'function') {
+    wrappedFetch = async function (...args) {
+      const req = args[0];
+      const init = args[1];
+      const url = typeof req === 'string' ? req : req?.url || '';
+      const method = (init?.method || req?.method || 'GET').toUpperCase();
+      const isGenApi =
+        method === 'POST' &&
+        (url.includes('/api/backends/chat-completions/generate') ||
+          url.includes('/api/backends/text-completions/generate') ||
+          url.includes('/api/openai/chat/completions'));
+
+      if (!isGenApi) {
+        return origFetch.apply(this, args);
+      }
+
+      const curGenId = retryState.genId;
+      try {
+        const res = await origFetch.apply(this, args);
+        if (!res.ok && CONFIG.retryEnabled && !retryState.isQuiet) {
+          let bodyText = '';
+          try {
+            bodyText = (await res.clone().text()).slice(0, 1500);
+          } catch (_) {}
+          recordRetryError(res.status, bodyText || res.statusText || `HTTP ${res.status}`, 'fetch');
+          if (retryState.fallbackTimer) clearTimeout(retryState.fallbackTimer);
+          retryState.fallbackTimer = setTimeout(() => {
+            if (!isStGenerating() && retryState.settledGenId !== curGenId) {
+              evaluateRetry(curGenId);
+            }
+          }, 1200);
+        }
+        return res;
+      } catch (err) {
+        if (CONFIG.retryEnabled && !retryState.isQuiet && !retryState.userAborted) {
+          const isAbort = err?.name === 'AbortError' || /abort/i.test(String(err?.message || ''));
+          if (!isAbort) {
+            recordRetryError(0, err?.message || String(err), 'network');
+            if (retryState.fallbackTimer) clearTimeout(retryState.fallbackTimer);
+            retryState.fallbackTimer = setTimeout(() => {
+              if (!isStGenerating() && retryState.settledGenId !== curGenId) {
+                evaluateRetry(curGenId);
+              }
+            }, 1200);
+          }
+        }
+        throw err;
+      }
+    };
+    parentWin.fetch = wrappedFetch;
+  }
+
+  // 拦截 toastr.error：捕获酒馆前端弹出的红色报错文字
+  const origToastrError = parentWin.toastr?.error;
+  let wrappedToastrError = null;
+  if (typeof origToastrError === 'function') {
+    wrappedToastrError = function (message, title, ...rest) {
+      try {
+        const titleStr = String(title || '');
+        if (!titleStr.includes('ContextToTool')) {
+          const combined = `${titleStr} ${String(message || '')}`.trim();
+          if (combined) {
+            recordRetryError(extractStatusCode(combined), combined, 'toastr');
+          }
+        }
+      } catch (_) {}
+      return origToastrError.call(this, message, title, ...rest);
+    };
+    parentWin.toastr.error = wrappedToastrError;
+  }
+
+  // 监听用户手动点击停止按钮，立即中断自动重入
+  const stopBtnClickHandler = (e) => {
+    if (e.target?.closest?.('#mes_stop')) {
+      retryState.userAborted = true;
+      cancelPendingRetry(true);
+    }
+  };
+  parentDoc.addEventListener('click', stopBtnClickHandler, true);
+
+  const genStartHandler = (type, _params, dryRun) => {
+    if (dryRun) return;
     lastGenType = type || 'normal';
+    if (type === 'quiet') {
+      retryState.isQuiet = true;
+      return;
+    }
+
+    cancelPendingRetry(false);
+    if (!retryState.isAutoRetrying) {
+      retryState.count = 0;
+    }
+    retryState.isAutoRetrying = false;
+    retryState.userAborted = false;
+    retryState.inGen = true;
+    retryState.isQuiet = false;
+    retryState.capturedErrors = [];
+    retryState.shortCheckResult = null;
+    retryState.shortCheckPromise = null;
+    retryState.genId += 1;
+  };
+
+  const messageReceivedHandler = (messageId) => {
+    if (!CONFIG.retryEnabled || retryState.isQuiet || retryState.userAborted) return;
+    const curGenId = retryState.genId;
+
+    retryState.shortCheckPromise = (async () => {
+      try {
+        const chat = getStChat();
+        const msg =
+          typeof messageId === 'number' && chat[messageId]
+            ? chat[messageId]
+            : chat.length > 0
+              ? chat[chat.length - 1]
+              : null;
+        if (!msg || msg.is_user || msg.is_system) return;
+
+        const rawMes = String(msg.mes || '');
+        const effectiveText =
+          CONFIG.retryIgnoreThink !== false
+            ? stripThinkTags(rawMes, CONFIG.retryThinkTags)
+            : rawMes.trim();
+
+        if (curGenId !== retryState.genId) return;
+
+        if (CONFIG.retryOnEmpty && effectiveText.length === 0) {
+          retryState.shortCheckResult = { trigger: true, reason: '空回复' };
+          return;
+        }
+
+        if (CONFIG.retryOnShort) {
+          const threshold = Math.max(1, Number(CONFIG.retryShortThreshold) || 100);
+          const unit = CONFIG.retryShortUnit === 'char' ? 'char' : 'token';
+          const len = await countTextLength(effectiveText, unit);
+          if (curGenId !== retryState.genId) return;
+          if (len < threshold) {
+            const unitLabel = unit === 'char' ? '字' : 'Token';
+            retryState.shortCheckResult = {
+              trigger: true,
+              reason: `回复过短 (${len}/${threshold} ${unitLabel})`,
+            };
+          }
+        }
+      } catch (_) {}
+    })();
+  };
+
+  const genStoppedHandler = () => {
+    retryState.lastGenEndedAt = Date.now();
+    const curGenId = retryState.genId;
+    setTimeout(() => {
+      if (retryState.userAborted) {
+        retryState.inGen = false;
+        return;
+      }
+      if (retryState.capturedErrors.length > 0) {
+        evaluateRetry(curGenId);
+      } else {
+        // 没有捕获到报错而被停止，视为用户手动取消
+        retryState.userAborted = true;
+        retryState.inGen = false;
+        cancelPendingRetry(true);
+      }
+    }, 350);
+  };
+
+  const genEndedHandler = () => {
+    retryState.lastGenEndedAt = Date.now();
+    const curGenId = retryState.genId;
+    setTimeout(() => {
+      evaluateRetry(curGenId);
+    }, 300);
   };
 
   const chatChangedHandler = () => {
+    cancelPendingRetry(true);
+    retryState.inGen = false;
     if (!CONFIG.showQrLogBtn) return;
     setTimeout(() => ensureQrButtonInDom(), 150);
     setTimeout(() => ensureQrButtonInDom(), 600);
@@ -1071,6 +1808,15 @@
   if (tavern_events.GENERATION_STARTED) {
     eventOn(tavern_events.GENERATION_STARTED, genStartHandler);
   }
+  if (tavern_events.MESSAGE_RECEIVED) {
+    eventOn(tavern_events.MESSAGE_RECEIVED, messageReceivedHandler);
+  }
+  if (tavern_events.GENERATION_STOPPED) {
+    eventOn(tavern_events.GENERATION_STOPPED, genStoppedHandler);
+  }
+  if (tavern_events.GENERATION_ENDED) {
+    eventOn(tavern_events.GENERATION_ENDED, genEndedHandler);
+  }
   if (tavern_events.CHAT_CHANGED) {
     eventOn(tavern_events.CHAT_CHANGED, chatChangedHandler);
   }
@@ -1083,10 +1829,27 @@
 
   globalThis.__ctx2toolCleanup = () => {
     if (wandTimer) clearTimeout(wandTimer);
+    cancelPendingRetry(true);
     removeQrLogBtn();
+    parentDoc.removeEventListener('click', stopBtnClickHandler, true);
+    if (wrappedFetch && parentWin.fetch === wrappedFetch) {
+      parentWin.fetch = origFetch;
+    }
+    if (wrappedToastrError && parentWin.toastr?.error === wrappedToastrError) {
+      parentWin.toastr.error = origToastrError;
+    }
     if (typeof eventRemoveListener === 'function') {
       if (tavern_events.GENERATION_STARTED) {
         eventRemoveListener(tavern_events.GENERATION_STARTED, genStartHandler);
+      }
+      if (tavern_events.MESSAGE_RECEIVED) {
+        eventRemoveListener(tavern_events.MESSAGE_RECEIVED, messageReceivedHandler);
+      }
+      if (tavern_events.GENERATION_STOPPED) {
+        eventRemoveListener(tavern_events.GENERATION_STOPPED, genStoppedHandler);
+      }
+      if (tavern_events.GENERATION_ENDED) {
+        eventRemoveListener(tavern_events.GENERATION_ENDED, genEndedHandler);
       }
       if (tavern_events.CHAT_CHANGED) {
         eventRemoveListener(tavern_events.CHAT_CHANGED, chatChangedHandler);
