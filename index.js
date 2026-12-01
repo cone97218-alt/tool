@@ -3,7 +3,7 @@
 // 入口注入魔法棒菜单（#extensionsMenu），可选注入 QR 栏快捷日志按钮（#qr--bar）
 
 (() => {
-  const VERSION = '1.7.1';
+  const VERSION = '1.7.2';
   const STORAGE_KEY = 'ctx2tool_settings_v1';
   const MAX_PROMPT_LOGS = 5;
 
@@ -1210,19 +1210,34 @@
       }
     };
 
-    // 自动重入 Tab 交互绑定
+    // 自动重入 Tab 交互绑定（开关与标签点击即时生效并保存）
+    parentDoc.getElementById('ctx2tool-retry-enabled').onchange = (e) => {
+      CONFIG.retryEnabled = e.target.checked;
+      if (!CONFIG.retryEnabled) cancelPendingRetry(true);
+      saveConfig(CONFIG);
+    };
+
     parentDoc.querySelectorAll('#ctx2tool-retry-chips .c2t-chip').forEach((chip) => {
       chip.onclick = () => {
         chip.classList.toggle('active');
+        const key = chip.getAttribute('data-retry-key');
+        if (key) {
+          CONFIG[key] = chip.classList.contains('active');
+          saveConfig(CONFIG);
+        }
       };
     });
 
     parentDoc.getElementById('ctx2tool-retry-short').onchange = (e) => {
+      CONFIG.retryOnShort = e.target.checked;
+      saveConfig(CONFIG);
       const wrap = parentDoc.getElementById('ctx2tool-short-wrap');
       if (wrap) wrap.style.display = e.target.checked ? 'block' : 'none';
     };
 
     parentDoc.getElementById('ctx2tool-retry-ignore-think').onchange = (e) => {
+      CONFIG.retryIgnoreThink = e.target.checked;
+      saveConfig(CONFIG);
       const wrap = parentDoc.getElementById('ctx2tool-think-wrap');
       if (wrap) wrap.style.display = e.target.checked ? 'block' : 'none';
     };
@@ -1319,10 +1334,21 @@
   }
 
   function isStGenerating() {
+    const ctx = getStContext();
+    if (ctx && typeof ctx.streamingProcessor !== 'undefined' && ctx.streamingProcessor) {
+      return true;
+    }
     const stopBtn = parentDoc.getElementById('mes_stop');
     if (stopBtn) {
+      if (stopBtn.classList?.contains?.('displayNone')) return false;
       const style = parentWin.getComputedStyle(stopBtn);
-      if (style.display !== 'none' && style.visibility !== 'hidden') return true;
+      if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
+        return false;
+      }
+      if (typeof stopBtn.offsetWidth === 'number' && stopBtn.offsetWidth === 0 && stopBtn.offsetHeight === 0) {
+        return false;
+      }
+      return true;
     }
     return false;
   }
@@ -1339,6 +1365,7 @@
     if (resetCount) {
       retryState.count = 0;
       retryState.isAutoRetrying = false;
+      retryState.autoRetryArmedAt = 0;
     }
   }
 
@@ -1347,13 +1374,42 @@
     return m ? Number(m[1]) : 0;
   }
 
+  function scheduleFallbackEvaluate(curGenId, delayMs = 1200) {
+    if (retryState.fallbackTimer) clearTimeout(retryState.fallbackTimer);
+    retryState.fallbackTimer = setTimeout(() => {
+      retryState.fallbackTimer = null;
+      if (curGenId !== retryState.genId) return;
+      if (retryState.settledGenId === curGenId) return;
+      if (!isStGenerating()) {
+        evaluateRetry(curGenId);
+      } else {
+        // 如果酒馆 UI 还没完全释放生成锁，再等 1 秒复检一次
+        retryState.fallbackTimer = setTimeout(() => {
+          retryState.fallbackTimer = null;
+          if (curGenId === retryState.genId && retryState.settledGenId !== curGenId && !isStGenerating()) {
+            evaluateRetry(curGenId);
+          }
+        }, 1000);
+      }
+    }, delayMs);
+  }
+
   function recordRetryError(status, text, source) {
     if (!CONFIG.retryEnabled || retryState.isQuiet) return;
-    const withinWindow = retryState.inGen || Date.now() - retryState.lastGenEndedAt < 600;
+    const withinWindow = retryState.inGen || Date.now() - retryState.lastGenEndedAt < 3000;
     if (!withinWindow) return;
     const str = String(text || '').trim();
     const code = Number(status) || extractStatusCode(str);
+    // 避免同一报错重复塞入多条完全相同的记录
+    if (retryState.capturedErrors.some((e) => e.status === code && e.text === str && e.source === source)) {
+      return;
+    }
     retryState.capturedErrors.push({ status: code, text: str, source });
+    // 若在 GENERATION_ENDED 之后才迟到弹出错误，允许重新结算一次
+    if (retryState.settledGenId === retryState.genId && !retryState.timer && !retryState.userAborted) {
+      retryState.settledGenId = -1;
+    }
+    scheduleFallbackEvaluate(retryState.genId, 900);
   }
 
   function stripThinkTags(text, tagListStr) {
@@ -1560,6 +1616,17 @@
     const reason = errReason || shortReason;
 
     if (!reason) {
+      if (retryState.capturedErrors.length > 0) {
+        const rawErrs = retryState.capturedErrors
+          .map((e) => `[${e.source}${e.status ? ' ' + e.status : ''}] ${e.text}`)
+          .join('\n');
+        addPromptLog({
+          level: 'RETRY',
+          summary: `捕获报错但未命中重入条件 (${retryState.capturedErrors.length})`,
+          meta: '可在「重入」Tab 勾选对应状态码或添加自定义报错关键词',
+          fullPrompt: rawErrs,
+        });
+      }
       // 本轮正常完成，重置连续重入计数
       retryState.count = 0;
       retryState.isAutoRetrying = false;
@@ -1617,7 +1684,19 @@
     }, delaySec * 1000);
   }
 
-  // 拦截 fetch：捕获生成接口的 HTTP 状态码、JSON 报错和网络异常
+  function isGenRequestUrl(url, method) {
+    if (String(method || 'GET').toUpperCase() !== 'POST') return false;
+    const u = String(url || '');
+    return (
+      (u.includes('/api/backends/') && u.includes('/generate')) ||
+      u.includes('/api/openai/chat/completions') ||
+      u.includes('/api/kobold/generate') ||
+      u.includes('/api/novelai/generate') ||
+      u.includes('/api/horde/generate')
+    );
+  }
+
+  // 路径 1：拦截 fetch（覆盖流式与现代 fetch 生成请求）
   const origFetch = parentWin.fetch;
   let wrappedFetch = null;
   if (typeof origFetch === 'function') {
@@ -1626,17 +1705,11 @@
       const init = args[1];
       const url = typeof req === 'string' ? req : req?.url || '';
       const method = (init?.method || req?.method || 'GET').toUpperCase();
-      const isGenApi =
-        method === 'POST' &&
-        (url.includes('/api/backends/chat-completions/generate') ||
-          url.includes('/api/backends/text-completions/generate') ||
-          url.includes('/api/openai/chat/completions'));
 
-      if (!isGenApi) {
+      if (!isGenRequestUrl(url, method)) {
         return origFetch.apply(this, args);
       }
 
-      const curGenId = retryState.genId;
       try {
         const res = await origFetch.apply(this, args);
         if (CONFIG.retryEnabled && !retryState.isQuiet) {
@@ -1646,14 +1719,7 @@
               bodyText = (await res.clone().text()).slice(0, 1500);
             } catch (_) {}
             recordRetryError(res.status, bodyText || res.statusText || `HTTP ${res.status}`, 'fetch');
-            if (retryState.fallbackTimer) clearTimeout(retryState.fallbackTimer);
-            retryState.fallbackTimer = setTimeout(() => {
-              if (!isStGenerating() && retryState.settledGenId !== curGenId) {
-                evaluateRetry(curGenId);
-              }
-            }, 1200);
           } else if ((res.headers?.get?.('content-type') || '').includes('application/json')) {
-            // 兼容反代返回 200 OK 但 JSON 体中包含 error 字段的情况
             res
               .clone()
               .text()
@@ -1677,12 +1743,6 @@
           const isAbort = err?.name === 'AbortError' || /abort/i.test(String(err?.message || ''));
           if (!isAbort) {
             recordRetryError(0, err?.message || String(err), 'network');
-            if (retryState.fallbackTimer) clearTimeout(retryState.fallbackTimer);
-            retryState.fallbackTimer = setTimeout(() => {
-              if (!isStGenerating() && retryState.settledGenId !== curGenId) {
-                evaluateRetry(curGenId);
-              }
-            }, 1200);
           }
         }
         throw err;
@@ -1691,7 +1751,52 @@
     parentWin.fetch = wrappedFetch;
   }
 
-  // 拦截 toastr.error：捕获酒馆前端弹出的红色报错文字
+  // 路径 2：拦截 XMLHttpRequest（覆盖酒馆非流式 $.ajax 生成请求）
+  const XHRProto = parentWin.XMLHttpRequest?.prototype;
+  const origXhrOpen = XHRProto?.open;
+  const origXhrSend = XHRProto?.send;
+  let wrappedXhrOpen = null;
+  let wrappedXhrSend = null;
+  if (typeof origXhrOpen === 'function' && typeof origXhrSend === 'function') {
+    wrappedXhrOpen = function (method, url, ...rest) {
+      this.__c2tMethod = method;
+      this.__c2tUrl = url;
+      return origXhrOpen.call(this, method, url, ...rest);
+    };
+    wrappedXhrSend = function (...args) {
+      if (isGenRequestUrl(this.__c2tUrl, this.__c2tMethod)) {
+        this.addEventListener('loadend', () => {
+          if (!CONFIG.retryEnabled || retryState.isQuiet || retryState.userAborted) return;
+          if (this.status >= 400) {
+            let bodyText = '';
+            try {
+              bodyText = String(this.responseText || '').slice(0, 1500);
+            } catch (_) {}
+            recordRetryError(this.status, bodyText || this.statusText || `HTTP ${this.status}`, 'xhr');
+          } else if (this.status === 0) {
+            recordRetryError(0, 'XHR network error / timeout', 'network');
+          } else if (this.status >= 200 && this.status < 300) {
+            try {
+              const txt = String(this.responseText || '');
+              if (txt.trim().startsWith('{')) {
+                const obj = JSON.parse(txt);
+                if (obj && obj.error) {
+                  const errStr =
+                    typeof obj.error === 'string' ? obj.error : obj.error.message || JSON.stringify(obj.error);
+                  recordRetryError(obj.error.code || extractStatusCode(errStr), errStr, 'xhr-json');
+                }
+              }
+            } catch (_) {}
+          }
+        });
+      }
+      return origXhrSend.apply(this, args);
+    };
+    XHRProto.open = wrappedXhrOpen;
+    XHRProto.send = wrappedXhrSend;
+  }
+
+  // 路径 3：拦截 toastr.error（捕获酒馆前端弹出的红色报错文字）
   const origToastrError = parentWin.toastr?.error;
   let wrappedToastrError = null;
   if (typeof origToastrError === 'function') {
@@ -1708,6 +1813,34 @@
       return origToastrError.call(this, message, title, ...rest);
     };
     parentWin.toastr.error = wrappedToastrError;
+  }
+
+  // 路径 4：监听 DOM 中新增的 .toast-error（终极兜底）
+  let toastObserver = null;
+  if (typeof MutationObserver !== 'undefined' && parentDoc.body) {
+    const inspectToastNode = (node) => {
+      if (!node || node.nodeType !== 1) return;
+      const errNodes = [];
+      if (node.classList?.contains?.('toast-error')) errNodes.push(node);
+      if (typeof node.querySelectorAll === 'function') {
+        node.querySelectorAll('.toast-error').forEach((el) => errNodes.push(el));
+      }
+      for (const el of errNodes) {
+        const txt = String(el.textContent || '').trim();
+        if (!txt || txt.includes('ContextToTool')) continue;
+        recordRetryError(extractStatusCode(txt), txt, 'toast-dom');
+      }
+    };
+    toastObserver = new MutationObserver((mutations) => {
+      if (!CONFIG.retryEnabled || retryState.isQuiet) return;
+      for (const m of mutations) {
+        if (!m.addedNodes) continue;
+        for (const n of m.addedNodes) {
+          inspectToastNode(n);
+        }
+      }
+    });
+    toastObserver.observe(parentDoc.body, { childList: true, subtree: true });
   }
 
   // 监听用户手动点击停止按钮，立即中断自动重入
@@ -1981,8 +2114,16 @@
     if (wrappedFetch && parentWin.fetch === wrappedFetch) {
       parentWin.fetch = origFetch;
     }
+    if (XHRProto) {
+      if (wrappedXhrOpen && XHRProto.open === wrappedXhrOpen) XHRProto.open = origXhrOpen;
+      if (wrappedXhrSend && XHRProto.send === wrappedXhrSend) XHRProto.send = origXhrSend;
+    }
     if (wrappedToastrError && parentWin.toastr?.error === wrappedToastrError) {
       parentWin.toastr.error = origToastrError;
+    }
+    if (toastObserver) {
+      toastObserver.disconnect();
+      toastObserver = null;
     }
     if (typeof eventRemoveListener === 'function') {
       if (tavern_events.GENERATION_STARTED) {
