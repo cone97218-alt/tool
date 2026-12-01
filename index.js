@@ -3,7 +3,7 @@
 // 入口注入魔法棒菜单（#extensionsMenu），可选注入 QR 栏快捷日志按钮（#qr--bar）
 
 (() => {
-  const VERSION = '1.7.0';
+  const VERSION = '1.7.1';
   const STORAGE_KEY = 'ctx2tool_settings_v1';
   const MAX_PROMPT_LOGS = 5;
 
@@ -151,6 +151,7 @@
         --c2t-shadow: 0 12px 36px rgba(0, 0, 0, 0.55);
         --c2t-err: #f87171;
 
+        color-scheme: dark;
         width: 100%;
         max-width: 440px;
         max-height: 86vh;
@@ -162,9 +163,28 @@
         border-radius: 14px;
         padding: 12px;
         font-size: 13px;
+        line-height: 1.4;
+        writing-mode: horizontal-tb;
+        text-align: left;
         box-shadow: var(--c2t-shadow);
         box-sizing: border-box;
+        overflow: hidden;
         transition: background 0.2s ease, color 0.2s ease, border-color 0.2s ease;
+      }
+
+      #ctx2tool-panel *,
+      #ctx2tool-panel *::before,
+      #ctx2tool-panel *::after {
+        box-sizing: border-box;
+      }
+
+      #ctx2tool-panel button,
+      #ctx2tool-panel input,
+      #ctx2tool-panel select {
+        margin: 0;
+        font-family: inherit;
+        line-height: 1.3;
+        box-shadow: none;
       }
 
       #ctx2tool-panel.logs-mode {
@@ -174,6 +194,7 @@
       }
 
       #ctx2tool-panel[data-theme="light"] {
+        color-scheme: light;
         --c2t-bg: #ffffff;
         --c2t-surface: #f2f4f7;
         --c2t-text: #1e293b;
@@ -190,6 +211,7 @@
         display: flex;
         justify-content: space-between;
         align-items: center;
+        gap: 8px;
         margin-bottom: 10px;
         flex-shrink: 0;
       }
@@ -200,20 +222,25 @@
         display: flex;
         align-items: center;
         gap: 6px;
+        min-width: 0;
+        white-space: nowrap;
       }
 
       #ctx2tool-panel .c2t-ver {
         font-size: 11px;
         color: var(--c2t-muted);
         background: var(--c2t-surface);
-        padding: 1px 6px;
+        padding: 2px 6px;
         border-radius: 999px;
+        white-space: nowrap;
+        flex-shrink: 0;
       }
 
       #ctx2tool-panel .c2t-header-actions {
         display: flex;
         align-items: center;
         gap: 6px;
+        flex-shrink: 0;
       }
 
       #ctx2tool-panel .c2t-icon-btn {
@@ -228,6 +255,7 @@
         color: var(--c2t-text);
         cursor: pointer;
         padding: 0;
+        line-height: 0;
         flex-shrink: 0;
       }
 
@@ -251,7 +279,8 @@
       }
 
       #ctx2tool-panel .c2t-tab-btn {
-        flex: 1;
+        flex: 1 1 0;
+        min-width: 0;
         padding: 6px 8px;
         font-size: 13px;
         font-weight: 500;
@@ -260,6 +289,8 @@
         background: transparent;
         color: var(--c2t-muted);
         cursor: pointer;
+        white-space: nowrap;
+        text-align: center;
       }
 
       #ctx2tool-panel .c2t-tab-btn.active {
@@ -271,14 +302,19 @@
       #ctx2tool-tab-settings,
       #ctx2tool-tab-retry {
         overflow-y: auto;
+        overflow-x: hidden;
         min-height: 0;
       }
 
       #ctx2tool-panel .c2t-grid-2 {
         display: grid;
-        grid-template-columns: 1fr 1fr;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
         gap: 10px;
         margin-bottom: 10px;
+      }
+
+      #ctx2tool-panel .c2t-grid-2 > div {
+        min-width: 0;
       }
 
       #ctx2tool-panel .c2t-inline-group {
@@ -288,12 +324,12 @@
       }
 
       #ctx2tool-panel .c2t-inline-group .c2t-input {
-        flex: 1;
+        flex: 1 1 0;
         min-width: 0;
       }
 
       #ctx2tool-panel .c2t-inline-group .c2t-select {
-        width: 96px;
+        width: 92px;
         flex-shrink: 0;
       }
 
@@ -304,12 +340,18 @@
       }
 
       #ctx2tool-panel .c2t-chip {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: auto;
         padding: 5px 10px;
         border-radius: 999px;
         border: 1px solid var(--c2t-border);
         background: var(--c2t-surface);
         color: var(--c2t-muted);
         font-size: 12px;
+        white-space: nowrap;
+        flex-shrink: 0;
         cursor: pointer;
         user-select: none;
         transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
@@ -335,6 +377,14 @@
         gap: 12px;
       }
 
+      #ctx2tool-panel .c2t-row > span {
+        flex: 1 1 auto;
+        min-width: 0;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
       #ctx2tool-panel .c2t-field {
         margin-bottom: 10px;
       }
@@ -344,19 +394,27 @@
         margin-bottom: 4px;
         color: var(--c2t-muted);
         font-size: 12px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
       }
 
       #ctx2tool-panel .c2t-input,
       #ctx2tool-panel .c2t-select {
         width: 100%;
-        box-sizing: border-box;
-        padding: 7px 10px;
+        height: 36px;
+        padding: 0 10px;
         border-radius: 8px;
         background: var(--c2t-surface);
         color: var(--c2t-text);
         border: 1px solid var(--c2t-border);
         font-size: 13px;
         outline: none;
+      }
+
+      #ctx2tool-panel .c2t-select option {
+        background: var(--c2t-bg);
+        color: var(--c2t-text);
       }
 
       #ctx2tool-panel .c2t-input:focus,
@@ -414,24 +472,30 @@
       }
 
       #ctx2tool-panel .c2t-btn-primary {
-        flex: 1;
-        padding: 8px 12px;
+        flex: 1 1 0;
+        min-width: 0;
+        height: 36px;
+        padding: 0 12px;
         border-radius: 8px;
         border: none;
         background: var(--c2t-accent);
         color: var(--c2t-accent-text);
         font-weight: 600;
         font-size: 13px;
+        white-space: nowrap;
         cursor: pointer;
       }
 
       #ctx2tool-panel .c2t-btn-secondary {
-        padding: 8px 14px;
+        height: 36px;
+        padding: 0 16px;
         border-radius: 8px;
         border: 1px solid var(--c2t-border);
         background: var(--c2t-surface);
         color: var(--c2t-text);
         font-size: 13px;
+        white-space: nowrap;
+        flex-shrink: 0;
         cursor: pointer;
       }
 
@@ -455,6 +519,9 @@
         display: flex;
         gap: 6px;
         align-items: center;
+        flex-wrap: nowrap;
+        overflow-x: auto;
+        min-width: 0;
       }
 
       #ctx2tool-panel .c2t-pill {
@@ -467,6 +534,8 @@
         color: var(--c2t-muted);
         font-size: 12px;
         font-weight: 600;
+        white-space: nowrap;
+        flex-shrink: 0;
         cursor: pointer;
       }
 
@@ -480,6 +549,7 @@
         display: flex;
         gap: 6px;
         align-items: center;
+        flex-shrink: 0;
       }
 
       #ctx2tool-panel .c2t-meta-box {
@@ -518,6 +588,21 @@
         color: var(--c2t-muted);
         display: flex;
         justify-content: space-between;
+        align-items: center;
+        gap: 8px;
+        flex-shrink: 0;
+      }
+
+      #ctx2tool-panel .c2t-log-foot > span:first-child {
+        flex: 1 1 auto;
+        min-width: 0;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      #ctx2tool-panel .c2t-log-foot > span:last-child {
+        white-space: nowrap;
         flex-shrink: 0;
       }
 
@@ -536,6 +621,7 @@
         justify-content: center;
         min-width: 28px;
         padding: 4px 7px;
+        line-height: 0;
       }
     `;
     parentDoc.head.appendChild(style);
@@ -687,6 +773,8 @@
     readerEl.textContent = cur.fullPrompt || cur.summary;
     if (cur.level === 'ERR') {
       readerEl.style.color = 'var(--c2t-err)';
+    } else if (cur.level === 'RETRY') {
+      readerEl.style.color = 'var(--c2t-accent)';
     } else {
       readerEl.style.color = '';
     }
@@ -857,7 +945,7 @@
           <label class="c2t-label" for="ctx2tool-cfg-mode">打包模式</label>
           <select id="ctx2tool-cfg-mode" class="c2t-select">
             <option value="all_with_placeholder">全部打包 + 自定义留底</option>
-            <option value="all">保留原最后一条（身份跟随预设）</option>
+            <option value="all">保留原最后一条</option>
             <option value="all_copy_last">全部打包 + 原最后一条留底</option>
             <option value="system_only">仅打包 system</option>
           </select>
@@ -894,7 +982,7 @@
 
         <div class="c2t-field">
           <label class="c2t-label" for="ctx2tool-cfg-apifilter">主 API 白名单</label>
-          <input id="ctx2tool-cfg-apifilter" class="c2t-input" type="text" placeholder="模型名或URL关键词，逗号分隔，留空不限" />
+          <input id="ctx2tool-cfg-apifilter" class="c2t-input" type="text" placeholder="模型名或URL，逗号分隔" />
         </div>
 
         <div class="c2t-row">
@@ -969,7 +1057,7 @@
 
         <div class="c2t-field">
           <label class="c2t-label" for="ctx2tool-retry-keywords">自定义报错关键词</label>
-          <input id="ctx2tool-retry-keywords" class="c2t-input" type="text" placeholder="逗号分隔，匹配弹窗与接口报错文本" />
+          <input id="ctx2tool-retry-keywords" class="c2t-input" type="text" placeholder="关键词，逗号分隔" />
         </div>
 
         <div class="c2t-divider"></div>
@@ -984,7 +1072,7 @@
 
         <div id="ctx2tool-short-wrap" style="display:none;">
           <div class="c2t-field" style="margin-top:4px;">
-            <label class="c2t-label" for="ctx2tool-retry-short-val">触发阈值（少于此值重入）</label>
+            <label class="c2t-label" for="ctx2tool-retry-short-val">最少输出阈值</label>
             <div class="c2t-inline-group">
               <input id="ctx2tool-retry-short-val" class="c2t-input" type="number" min="1" max="100000" step="10" />
               <select id="ctx2tool-retry-short-unit" class="c2t-select">
@@ -995,7 +1083,7 @@
           </div>
 
           <div class="c2t-row">
-            <span>忽略思考标签内容</span>
+            <span>忽略思考标签</span>
             <label class="c2t-switch">
               <input id="ctx2tool-retry-ignore-think" type="checkbox" />
               <span class="c2t-slider"></span>
@@ -1003,8 +1091,8 @@
           </div>
 
           <div id="ctx2tool-think-wrap" class="c2t-field" style="margin-top:4px;">
-            <label class="c2t-label" for="ctx2tool-retry-think-tags">思考标签名（逗号分隔）</label>
-            <input id="ctx2tool-retry-think-tags" class="c2t-input" type="text" placeholder="如 think,thinking,thought,cot" />
+            <label class="c2t-label" for="ctx2tool-retry-think-tags">思考标签</label>
+            <input id="ctx2tool-retry-think-tags" class="c2t-input" type="text" placeholder="think,thinking,thought" />
           </div>
         </div>
 
@@ -1197,6 +1285,7 @@
     isQuiet: false,
     userAborted: false,
     isAutoRetrying: false,
+    autoRetryArmedAt: 0,
     count: 0,
     timer: null,
     fallbackTimer: null,
@@ -1204,9 +1293,17 @@
     settledGenId: -1,
     lastGenEndedAt: 0,
     capturedErrors: [],
+    messageReceived: false,
+    preGenChatLen: 0,
+    preGenLastMes: '',
+    preGenSwipeId: -1,
     shortCheckResult: null,
     shortCheckPromise: null,
   };
+
+  function getStToastr() {
+    return parentWin.toastr || (typeof toastr !== 'undefined' ? toastr : null);
+  }
 
   function getStContext() {
     try {
@@ -1445,25 +1542,42 @@
     if (targetGenId !== retryState.genId || retryState.userAborted) return;
 
     const errReason = matchErrorReason(retryState.capturedErrors);
-    const shortReason = retryState.shortCheckResult?.trigger ? retryState.shortCheckResult.reason : null;
+    let shortReason = retryState.shortCheckResult?.trigger ? retryState.shortCheckResult.reason : null;
+
+    // 兜底空回复检测：本轮未触发 MESSAGE_RECEIVED 且无报错，但聊天内容完全无新增/变化
+    if (!errReason && !shortReason && CONFIG.retryOnEmpty && !retryState.messageReceived) {
+      const chat = getStChat();
+      const lastMsg = chat.length > 0 ? chat[chat.length - 1] : null;
+      const unchanged =
+        chat.length === retryState.preGenChatLen &&
+        String(lastMsg?.mes || '') === retryState.preGenLastMes &&
+        (lastMsg?.swipe_id ?? -1) === retryState.preGenSwipeId;
+      if (unchanged && ['normal', 'regenerate', 'swipe'].includes(lastGenType)) {
+        shortReason = '空回复（无输出）';
+      }
+    }
+
     const reason = errReason || shortReason;
 
     if (!reason) {
       // 本轮正常完成，重置连续重入计数
       retryState.count = 0;
       retryState.isAutoRetrying = false;
+      retryState.autoRetryArmedAt = 0;
       return;
     }
 
+    const stToastr = getStToastr();
     const maxCount = Math.max(1, Number(CONFIG.retryMaxCount) || 3);
     if (retryState.count >= maxCount) {
       const msg = `已达最大重入次数 (${maxCount})，停止重试 · ${reason}`;
       addPromptLog({ level: 'ERR', summary: msg, meta: `原因: ${reason}`, fullPrompt: msg });
-      if (typeof toastr !== 'undefined') {
-        toastr.warning(msg, `ContextToTool v${VERSION}`);
+      if (stToastr) {
+        stToastr.warning(msg, `ContextToTool v${VERSION}`);
       }
       retryState.count = 0;
       retryState.isAutoRetrying = false;
+      retryState.autoRetryArmedAt = 0;
       return;
     }
 
@@ -1479,8 +1593,8 @@
         `捕获报错:\n${retryState.capturedErrors.map((e) => `[${e.source}${e.status ? ' ' + e.status : ''}] ${e.text}`).join('\n') || '无'}`,
       fullPrompt: notice,
     });
-    if (CONFIG.showToast && typeof toastr !== 'undefined') {
-      toastr.info(notice, `ContextToTool v${VERSION}`);
+    if (CONFIG.showToast && stToastr) {
+      stToastr.info(notice, `ContextToTool v${VERSION}`);
     }
 
     cancelPendingRetry(false);
@@ -1491,17 +1605,19 @@
 
       retryState.count = nextAttempt;
       retryState.isAutoRetrying = true;
+      retryState.autoRetryArmedAt = Date.now();
       try {
         await executeRetryAction();
       } catch (e) {
         retryState.isAutoRetrying = false;
+        retryState.autoRetryArmedAt = 0;
         const errText = e?.message || String(e);
         addPromptLog({ level: 'ERR', summary: `自动重入失败: ${errText}`, meta: '', fullPrompt: errText });
       }
     }, delaySec * 1000);
   }
 
-  // 拦截 fetch：捕获生成接口的 HTTP 状态码和网络异常
+  // 拦截 fetch：捕获生成接口的 HTTP 状态码、JSON 报错和网络异常
   const origFetch = parentWin.fetch;
   let wrappedFetch = null;
   if (typeof origFetch === 'function') {
@@ -1523,18 +1639,37 @@
       const curGenId = retryState.genId;
       try {
         const res = await origFetch.apply(this, args);
-        if (!res.ok && CONFIG.retryEnabled && !retryState.isQuiet) {
-          let bodyText = '';
-          try {
-            bodyText = (await res.clone().text()).slice(0, 1500);
-          } catch (_) {}
-          recordRetryError(res.status, bodyText || res.statusText || `HTTP ${res.status}`, 'fetch');
-          if (retryState.fallbackTimer) clearTimeout(retryState.fallbackTimer);
-          retryState.fallbackTimer = setTimeout(() => {
-            if (!isStGenerating() && retryState.settledGenId !== curGenId) {
-              evaluateRetry(curGenId);
-            }
-          }, 1200);
+        if (CONFIG.retryEnabled && !retryState.isQuiet) {
+          if (!res.ok) {
+            let bodyText = '';
+            try {
+              bodyText = (await res.clone().text()).slice(0, 1500);
+            } catch (_) {}
+            recordRetryError(res.status, bodyText || res.statusText || `HTTP ${res.status}`, 'fetch');
+            if (retryState.fallbackTimer) clearTimeout(retryState.fallbackTimer);
+            retryState.fallbackTimer = setTimeout(() => {
+              if (!isStGenerating() && retryState.settledGenId !== curGenId) {
+                evaluateRetry(curGenId);
+              }
+            }, 1200);
+          } else if ((res.headers?.get?.('content-type') || '').includes('application/json')) {
+            // 兼容反代返回 200 OK 但 JSON 体中包含 error 字段的情况
+            res
+              .clone()
+              .text()
+              .then((txt) => {
+                if (!txt) return;
+                try {
+                  const obj = JSON.parse(txt);
+                  if (obj && obj.error) {
+                    const errStr =
+                      typeof obj.error === 'string' ? obj.error : obj.error.message || JSON.stringify(obj.error);
+                    recordRetryError(obj.error.code || extractStatusCode(errStr), errStr, 'fetch-json');
+                  }
+                } catch (_) {}
+              })
+              .catch(() => {});
+          }
         }
         return res;
       } catch (err) {
@@ -1593,21 +1728,32 @@
     }
 
     cancelPendingRetry(false);
-    if (!retryState.isAutoRetrying) {
+    const isFreshAutoRetry =
+      retryState.isAutoRetrying && Date.now() - retryState.autoRetryArmedAt < 10000;
+    if (!isFreshAutoRetry) {
       retryState.count = 0;
     }
     retryState.isAutoRetrying = false;
+    retryState.autoRetryArmedAt = 0;
     retryState.userAborted = false;
     retryState.inGen = true;
     retryState.isQuiet = false;
     retryState.capturedErrors = [];
+    retryState.messageReceived = false;
+    const chat = getStChat();
+    const lastMsg = chat.length > 0 ? chat[chat.length - 1] : null;
+    retryState.preGenChatLen = chat.length;
+    retryState.preGenLastMes = String(lastMsg?.mes || '');
+    retryState.preGenSwipeId = lastMsg?.swipe_id ?? -1;
     retryState.shortCheckResult = null;
     retryState.shortCheckPromise = null;
     retryState.genId += 1;
   };
 
   const messageReceivedHandler = (messageId) => {
-    if (!CONFIG.retryEnabled || retryState.isQuiet || retryState.userAborted) return;
+    if (retryState.isQuiet) return;
+    retryState.messageReceived = true;
+    if (!CONFIG.retryEnabled || retryState.userAborted) return;
     const curGenId = retryState.genId;
 
     retryState.shortCheckPromise = (async () => {
@@ -1662,12 +1808,12 @@
       if (retryState.capturedErrors.length > 0) {
         evaluateRetry(curGenId);
       } else {
-        // 没有捕获到报错而被停止，视为用户手动取消
+        // 没有捕获到报错而被停止（如按 Esc 停止），视为用户手动取消
         retryState.userAborted = true;
         retryState.inGen = false;
         cancelPendingRetry(true);
       }
-    }, 350);
+    }, 250);
   };
 
   const genEndedHandler = () => {
@@ -1675,7 +1821,7 @@
     const curGenId = retryState.genId;
     setTimeout(() => {
       evaluateRetry(curGenId);
-    }, 300);
+    }, 400);
   };
 
   const chatChangedHandler = () => {
