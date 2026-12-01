@@ -3,7 +3,7 @@
 // 入口注入魔法棒菜单（#extensionsMenu），可选注入 QR 栏快捷日志按钮（#qr--bar）
 
 (() => {
-  const VERSION = '1.7.3';
+  const VERSION = '1.7.4';
   const STORAGE_KEY = 'ctx2tool_settings_v1';
   const MAX_PROMPT_LOGS = 5;
 
@@ -1355,7 +1355,7 @@
   }
 
   function extractStatusCode(text) {
-    const m = String(text || '').match(/\b(429|499|500|502|503|504)\b/);
+    const m = String(text || '').match(/(?<!\d)(429|499|500|502|503|504)(?!\d)/);
     return m ? Number(m[1]) : 0;
   }
 
@@ -1881,6 +1881,42 @@
     retryState.genId += 1;
   };
 
+  function detectProxyErrorInReply(text) {
+    const trimmed = String(text || '').trim();
+    // 仅检测较短的回复，避免误伤正常长篇剧情
+    if (!trimmed || trimmed.length > 600) return null;
+    const lower = trimmed.toLowerCase();
+
+    // 1. 用户明确配置的自定义报错关键词直接匹配
+    const customKeywords = String(CONFIG.retryCustomKeywords || '')
+      .split(/[,，]/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    for (const kw of customKeywords) {
+      if (lower.includes(kw.toLowerCase())) {
+        return {
+          code: extractStatusCode(trimmed),
+          text: trimmed,
+          reason: `正文命中关键词: ${kw}`,
+        };
+      }
+    }
+
+    // 2. 必须同时包含高置信度反代报错特征，才按状态码/报错类型匹配（防止正常台词中出现 500/429 等数字误判）
+    const hasProxyErrorSignature =
+      /api\s*错误|api\s*error|upstream\s*error|do\s*request\s*fail|request\s*fail|bad\s*gateway|too\s*many\s*requests|rate[\s_-]*limit|quota\s*exceeded|resource_exhausted|context\s*canceled|internal\s*server\s*error|service\s*unavailable|gateway\s*timeout|overloaded|prohibited_content|content_filter|\[\s*(429|499|500|502|503|504)\s*\]|\{\s*"error"\s*:/i.test(
+        trimmed,
+      );
+    if (!hasProxyErrorSignature) return null;
+
+    const code = extractStatusCode(trimmed);
+    const matched = matchErrorReason([{ status: code, text: trimmed, source: 'reply-error' }]);
+    if (matched) {
+      return { code, text: trimmed, reason: `${matched}（正文报错）` };
+    }
+    return null;
+  }
+
   const messageReceivedHandler = (messageId) => {
     if (retryState.isQuiet) return;
     retryState.messageReceived = true;
@@ -1905,6 +1941,18 @@
             : rawMes.trim();
 
         if (curGenId !== retryState.genId) return;
+
+        // 优先检测反代将 API 报错直接伪装成正文输出的情况（例如 "API错误429：Upstream error..."）
+        const proxyErr = detectProxyErrorInReply(effectiveText);
+        if (proxyErr) {
+          retryState.capturedErrors.push({
+            status: proxyErr.code,
+            text: proxyErr.text,
+            source: 'reply-error',
+          });
+          retryState.shortCheckResult = { trigger: true, reason: proxyErr.reason };
+          return;
+        }
 
         if (CONFIG.retryOnEmpty && effectiveText.length === 0) {
           retryState.shortCheckResult = { trigger: true, reason: '空回复' };
