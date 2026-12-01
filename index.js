@@ -3,7 +3,7 @@
 // 入口注入魔法棒菜单（#extensionsMenu），可选注入 QR 栏快捷日志按钮（#qr--bar）
 
 (() => {
-  const VERSION = '1.7.2';
+  const VERSION = '1.7.3';
   const STORAGE_KEY = 'ctx2tool_settings_v1';
   const MAX_PROMPT_LOGS = 5;
 
@@ -1210,34 +1210,19 @@
       }
     };
 
-    // 自动重入 Tab 交互绑定（开关与标签点击即时生效并保存）
-    parentDoc.getElementById('ctx2tool-retry-enabled').onchange = (e) => {
-      CONFIG.retryEnabled = e.target.checked;
-      if (!CONFIG.retryEnabled) cancelPendingRetry(true);
-      saveConfig(CONFIG);
-    };
-
+    // 自动重入 Tab 交互绑定（统一由底部“保存”按钮提交生效）
     parentDoc.querySelectorAll('#ctx2tool-retry-chips .c2t-chip').forEach((chip) => {
       chip.onclick = () => {
         chip.classList.toggle('active');
-        const key = chip.getAttribute('data-retry-key');
-        if (key) {
-          CONFIG[key] = chip.classList.contains('active');
-          saveConfig(CONFIG);
-        }
       };
     });
 
     parentDoc.getElementById('ctx2tool-retry-short').onchange = (e) => {
-      CONFIG.retryOnShort = e.target.checked;
-      saveConfig(CONFIG);
       const wrap = parentDoc.getElementById('ctx2tool-short-wrap');
       if (wrap) wrap.style.display = e.target.checked ? 'block' : 'none';
     };
 
     parentDoc.getElementById('ctx2tool-retry-ignore-think').onchange = (e) => {
-      CONFIG.retryIgnoreThink = e.target.checked;
-      saveConfig(CONFIG);
       const wrap = parentDoc.getElementById('ctx2tool-think-wrap');
       if (wrap) wrap.style.display = e.target.checked ? 'block' : 'none';
     };
@@ -1696,7 +1681,76 @@
     );
   }
 
-  // 路径 1：拦截 fetch（覆盖流式与现代 fetch 生成请求）
+  function parseJsonErrorPayload(txt) {
+    const trimmed = String(txt || '').trim();
+    if (!trimmed || trimmed === '[DONE]') return null;
+    if (!trimmed.startsWith('{')) return null;
+    try {
+      const obj = JSON.parse(trimmed);
+      if (obj && obj.error) {
+        const err = obj.error;
+        const errStr =
+          typeof err === 'string'
+            ? err
+            : err.message || err.msg || err.detail || JSON.stringify(err);
+        const code = Number(err.code || err.status || obj.status) || extractStatusCode(errStr);
+        return { code, text: errStr };
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  async function inspectSseStream(clonedRes, curGenId) {
+    try {
+      const body = clonedRes?.body;
+      if (!body || typeof body.getReader !== 'function') return;
+      const reader = body.getReader();
+      const decoder = new TextDecoder('utf-8');
+      let buf = '';
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (curGenId !== retryState.genId || retryState.userAborted) {
+          try {
+            reader.cancel();
+          } catch (_) {}
+          return;
+        }
+        buf += decoder.decode(value, { stream: true });
+        const lines = buf.split(/\r?\n/);
+        buf = lines.pop() || '';
+
+        for (const rawLine of lines) {
+          const line = rawLine.trim();
+          if (!line) continue;
+          const payload = line.startsWith('data:') ? line.slice(5).trim() : line;
+          const parsed = parseJsonErrorPayload(payload);
+          if (parsed) {
+            recordRetryError(parsed.code, parsed.text, 'fetch-sse');
+          }
+        }
+      }
+
+      const tail = buf.trim();
+      if (tail) {
+        const payload = tail.startsWith('data:') ? tail.slice(5).trim() : tail;
+        const parsed = parseJsonErrorPayload(payload);
+        if (parsed) {
+          recordRetryError(parsed.code, parsed.text, 'fetch-sse');
+        }
+      }
+    } catch (err) {
+      if (curGenId === retryState.genId && !retryState.userAborted && CONFIG.retryEnabled && !retryState.isQuiet) {
+        const isAbort = err?.name === 'AbortError' || /abort/i.test(String(err?.message || ''));
+        if (!isAbort) {
+          recordRetryError(0, err?.message || String(err), 'network');
+        }
+      }
+    }
+  }
+
+  // 路径 1：拦截 fetch（仅针对生成端点，覆盖非 2xx、JSON 报错、SSE 流内报错与网络异常）
   const origFetch = parentWin.fetch;
   let wrappedFetch = null;
   if (typeof origFetch === 'function') {
@@ -1710,29 +1764,29 @@
         return origFetch.apply(this, args);
       }
 
+      const curGenId = retryState.genId;
       try {
         const res = await origFetch.apply(this, args);
         if (CONFIG.retryEnabled && !retryState.isQuiet) {
+          const contentType = (res.headers?.get?.('content-type') || '').toLowerCase();
           if (!res.ok) {
             let bodyText = '';
             try {
               bodyText = (await res.clone().text()).slice(0, 1500);
             } catch (_) {}
             recordRetryError(res.status, bodyText || res.statusText || `HTTP ${res.status}`, 'fetch');
-          } else if ((res.headers?.get?.('content-type') || '').includes('application/json')) {
+          } else if (contentType.includes('text/event-stream')) {
+            // 流式响应：克隆流在后台旁路检测 SSE 报错 chunk，不阻塞正常流式输出
+            try {
+              inspectSseStream(res.clone(), curGenId);
+            } catch (_) {}
+          } else if (contentType.includes('application/json')) {
             res
               .clone()
               .text()
               .then((txt) => {
-                if (!txt) return;
-                try {
-                  const obj = JSON.parse(txt);
-                  if (obj && obj.error) {
-                    const errStr =
-                      typeof obj.error === 'string' ? obj.error : obj.error.message || JSON.stringify(obj.error);
-                    recordRetryError(obj.error.code || extractStatusCode(errStr), errStr, 'fetch-json');
-                  }
-                } catch (_) {}
+                const parsed = parseJsonErrorPayload(txt);
+                if (parsed) recordRetryError(parsed.code, parsed.text, 'fetch-json');
               })
               .catch(() => {});
           }
@@ -1751,7 +1805,7 @@
     parentWin.fetch = wrappedFetch;
   }
 
-  // 路径 2：拦截 XMLHttpRequest（覆盖酒馆非流式 $.ajax 生成请求）
+  // 路径 2：拦截 XMLHttpRequest（仅针对生成端点，覆盖酒馆非流式 $.ajax 请求）
   const XHRProto = parentWin.XMLHttpRequest?.prototype;
   const origXhrOpen = XHRProto?.open;
   const origXhrSend = XHRProto?.send;
@@ -1776,17 +1830,8 @@
           } else if (this.status === 0) {
             recordRetryError(0, 'XHR network error / timeout', 'network');
           } else if (this.status >= 200 && this.status < 300) {
-            try {
-              const txt = String(this.responseText || '');
-              if (txt.trim().startsWith('{')) {
-                const obj = JSON.parse(txt);
-                if (obj && obj.error) {
-                  const errStr =
-                    typeof obj.error === 'string' ? obj.error : obj.error.message || JSON.stringify(obj.error);
-                  recordRetryError(obj.error.code || extractStatusCode(errStr), errStr, 'xhr-json');
-                }
-              }
-            } catch (_) {}
+            const parsed = parseJsonErrorPayload(this.responseText);
+            if (parsed) recordRetryError(parsed.code, parsed.text, 'xhr-json');
           }
         });
       }
@@ -1794,53 +1839,6 @@
     };
     XHRProto.open = wrappedXhrOpen;
     XHRProto.send = wrappedXhrSend;
-  }
-
-  // 路径 3：拦截 toastr.error（捕获酒馆前端弹出的红色报错文字）
-  const origToastrError = parentWin.toastr?.error;
-  let wrappedToastrError = null;
-  if (typeof origToastrError === 'function') {
-    wrappedToastrError = function (message, title, ...rest) {
-      try {
-        const titleStr = String(title || '');
-        if (!titleStr.includes('ContextToTool')) {
-          const combined = `${titleStr} ${String(message || '')}`.trim();
-          if (combined) {
-            recordRetryError(extractStatusCode(combined), combined, 'toastr');
-          }
-        }
-      } catch (_) {}
-      return origToastrError.call(this, message, title, ...rest);
-    };
-    parentWin.toastr.error = wrappedToastrError;
-  }
-
-  // 路径 4：监听 DOM 中新增的 .toast-error（终极兜底）
-  let toastObserver = null;
-  if (typeof MutationObserver !== 'undefined' && parentDoc.body) {
-    const inspectToastNode = (node) => {
-      if (!node || node.nodeType !== 1) return;
-      const errNodes = [];
-      if (node.classList?.contains?.('toast-error')) errNodes.push(node);
-      if (typeof node.querySelectorAll === 'function') {
-        node.querySelectorAll('.toast-error').forEach((el) => errNodes.push(el));
-      }
-      for (const el of errNodes) {
-        const txt = String(el.textContent || '').trim();
-        if (!txt || txt.includes('ContextToTool')) continue;
-        recordRetryError(extractStatusCode(txt), txt, 'toast-dom');
-      }
-    };
-    toastObserver = new MutationObserver((mutations) => {
-      if (!CONFIG.retryEnabled || retryState.isQuiet) return;
-      for (const m of mutations) {
-        if (!m.addedNodes) continue;
-        for (const n of m.addedNodes) {
-          inspectToastNode(n);
-        }
-      }
-    });
-    toastObserver.observe(parentDoc.body, { childList: true, subtree: true });
   }
 
   // 监听用户手动点击停止按钮，立即中断自动重入
@@ -2117,13 +2115,6 @@
     if (XHRProto) {
       if (wrappedXhrOpen && XHRProto.open === wrappedXhrOpen) XHRProto.open = origXhrOpen;
       if (wrappedXhrSend && XHRProto.send === wrappedXhrSend) XHRProto.send = origXhrSend;
-    }
-    if (wrappedToastrError && parentWin.toastr?.error === wrappedToastrError) {
-      parentWin.toastr.error = origToastrError;
-    }
-    if (toastObserver) {
-      toastObserver.disconnect();
-      toastObserver = null;
     }
     if (typeof eventRemoveListener === 'function') {
       if (tavern_events.GENERATION_STARTED) {
