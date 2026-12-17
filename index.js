@@ -1309,9 +1309,13 @@
 
   const CTX2TOOL_STATE_KEY = '__ST_CTX2TOOL_STATE__';
 
-  function syncBridgeState(lastSettled = null) {
+  function syncBridgeState(lastSettled = null, extra = null) {
     try {
       const prev = parentWin[CTX2TOOL_STATE_KEY] || {};
+      const maxCount = Math.max(1, Number(CONFIG.retryMaxCount) || 3);
+      const willRetry = Boolean(extra && extra.willRetry !== undefined ? extra.willRetry : retryState.timer);
+      const retryCount = Number(retryState.count) || 0;
+      const retryDisplayCount = willRetry ? Math.min(maxCount, retryCount + 1) : retryCount;
       parentWin[CTX2TOOL_STATE_KEY] = {
         retryEnabled: !!CONFIG.retryEnabled,
         inGen: !!retryState.inGen,
@@ -1320,6 +1324,10 @@
         settledGenId: retryState.settledGenId,
         isAutoRetrying: !!retryState.isAutoRetrying || !!retryState.timer,
         userAborted: !!retryState.userAborted,
+        retryCount,
+        retryDisplayCount,
+        retryMaxCount: maxCount,
+        willRetry,
         lastSuccessGenId: lastSettled
           ? lastSettled.success
             ? lastSettled.genId
@@ -1333,8 +1341,20 @@
     } catch (_) {}
   }
 
+  function emitRetryState(extra = null) {
+    syncBridgeState(null, extra);
+    try {
+      const Ev = parentWin.CustomEvent || CustomEvent;
+      parentWin.dispatchEvent(
+        new Ev('st-ctx2tool:retry-state', {
+          detail: parentWin[CTX2TOOL_STATE_KEY] || {},
+        }),
+      );
+    } catch (_) {}
+  }
+
   function emitGenSettled(genId, success, willRetry = false, reason = '') {
-    syncBridgeState({ genId, success });
+    syncBridgeState({ genId, success }, { willRetry });
     try {
       const Ev = parentWin.CustomEvent || CustomEvent;
       parentWin.dispatchEvent(
@@ -1402,6 +1422,7 @@
       retryState.count = 0;
       retryState.isAutoRetrying = false;
       retryState.autoRetryArmedAt = 0;
+      emitRetryState({ willRetry: false });
     }
   }
 
@@ -1721,11 +1742,13 @@
       retryState.count = nextAttempt;
       retryState.isAutoRetrying = true;
       retryState.autoRetryArmedAt = Date.now();
+      emitRetryState({ willRetry: false });
       try {
         await executeRetryAction();
       } catch (e) {
         retryState.isAutoRetrying = false;
         retryState.autoRetryArmedAt = 0;
+        emitRetryState({ willRetry: false });
         const errText = e?.message || String(e);
         addPromptLog({ level: 'ERR', summary: `自动重入失败: ${errText}`, meta: '', fullPrompt: errText });
       }
