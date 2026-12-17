@@ -82,6 +82,9 @@
   function saveConfig(cfg) {
     try {
       storage.setItem(STORAGE_KEY, JSON.stringify(cfg));
+      if (parentWin.__ST_CTX2TOOL_STATE__) {
+        parentWin.__ST_CTX2TOOL_STATE__.retryEnabled = !!cfg.retryEnabled;
+      }
     } catch (_) {}
   }
 
@@ -123,6 +126,9 @@
 
   function injectStyles() {
     parentDoc.getElementById('ctx2tool-style')?.remove();
+    try {
+      delete parentWin[CTX2TOOL_STATE_KEY];
+    } catch (_) {}
     const style = parentDoc.createElement('style');
     style.id = 'ctx2tool-style';
     style.textContent = `
@@ -1301,6 +1307,51 @@
     shortCheckPromise: null,
   };
 
+  const CTX2TOOL_STATE_KEY = '__ST_CTX2TOOL_STATE__';
+
+  function syncBridgeState(lastSettled = null) {
+    try {
+      const prev = parentWin[CTX2TOOL_STATE_KEY] || {};
+      parentWin[CTX2TOOL_STATE_KEY] = {
+        retryEnabled: !!CONFIG.retryEnabled,
+        inGen: !!retryState.inGen,
+        isQuiet: !!retryState.isQuiet,
+        genId: retryState.genId,
+        settledGenId: retryState.settledGenId,
+        isAutoRetrying: !!retryState.isAutoRetrying || !!retryState.timer,
+        userAborted: !!retryState.userAborted,
+        lastSuccessGenId: lastSettled
+          ? lastSettled.success
+            ? lastSettled.genId
+            : -1
+          : (prev.lastSuccessGenId ?? -1),
+        lastResultSuccess: lastSettled
+          ? !!lastSettled.success
+          : (prev.lastResultSuccess ?? true),
+        updatedAt: Date.now(),
+      };
+    } catch (_) {}
+  }
+
+  function emitGenSettled(genId, success, willRetry = false, reason = '') {
+    syncBridgeState({ genId, success });
+    try {
+      const Ev = parentWin.CustomEvent || CustomEvent;
+      parentWin.dispatchEvent(
+        new Ev('st-ctx2tool:gen-settled', {
+          detail: {
+            genId,
+            success: !!success,
+            willRetry: !!willRetry,
+            reason: String(reason || ''),
+          },
+        }),
+      );
+    } catch (_) {}
+  }
+
+  syncBridgeState();
+
   function getStToastr() {
     return parentWin.toastr || (typeof toastr !== 'undefined' ? toastr : null);
   }
@@ -1569,7 +1620,14 @@
     retryState.settledGenId = targetGenId;
     retryState.inGen = false;
 
-    if (!CONFIG.retryEnabled || retryState.isQuiet || retryState.userAborted) return;
+    if (!CONFIG.retryEnabled || retryState.isQuiet || retryState.userAborted) {
+      if (retryState.userAborted) {
+        emitGenSettled(targetGenId, false, false, '用户已中止');
+      } else {
+        syncBridgeState();
+      }
+      return;
+    }
 
     if (retryState.shortCheckPromise) {
       try {
@@ -1612,10 +1670,12 @@
           fullPrompt: rawErrs,
         });
       }
-      // 本轮正常完成，重置连续重入计数
+      // 本轮正常完成，重置连续重入计数（若捕获过未命中重试条件的报错，仍视为失败静默）
+      const hadUncaughtErr = retryState.capturedErrors.length > 0;
       retryState.count = 0;
       retryState.isAutoRetrying = false;
       retryState.autoRetryArmedAt = 0;
+      emitGenSettled(targetGenId, !hadUncaughtErr, false, hadUncaughtErr ? '捕获报错' : '');
       return;
     }
 
@@ -1630,8 +1690,11 @@
       retryState.count = 0;
       retryState.isAutoRetrying = false;
       retryState.autoRetryArmedAt = 0;
+      emitGenSettled(targetGenId, false, false, reason);
       return;
     }
+
+    emitGenSettled(targetGenId, false, true, reason);
 
     const delaySec = Math.max(1, Number(CONFIG.retryDelaySec) || 3);
     const nextAttempt = retryState.count + 1;
@@ -1820,7 +1883,14 @@
     wrappedXhrSend = function (...args) {
       if (isGenRequestUrl(this.__c2tUrl, this.__c2tMethod)) {
         this.addEventListener('loadend', () => {
-          if (!CONFIG.retryEnabled || retryState.isQuiet || retryState.userAborted) return;
+          if (!CONFIG.retryEnabled || retryState.isQuiet || retryState.userAborted) {
+      if (retryState.userAborted) {
+        emitGenSettled(targetGenId, false, false, '用户已中止');
+      } else {
+        syncBridgeState();
+      }
+      return;
+    }
           if (this.status >= 400) {
             let bodyText = '';
             try {
@@ -1846,6 +1916,7 @@
     if (e.target?.closest?.('#mes_stop')) {
       retryState.userAborted = true;
       cancelPendingRetry(true);
+      emitGenSettled(retryState.genId, false, false, '用户手动停止');
     }
   };
   parentDoc.addEventListener('click', stopBtnClickHandler, true);
@@ -1855,6 +1926,7 @@
     lastGenType = type || 'normal';
     if (type === 'quiet') {
       retryState.isQuiet = true;
+      syncBridgeState();
       return;
     }
 
@@ -1879,6 +1951,7 @@
     retryState.shortCheckResult = null;
     retryState.shortCheckPromise = null;
     retryState.genId += 1;
+    syncBridgeState();
   };
 
   function detectProxyErrorInReply(text) {
@@ -1982,6 +2055,7 @@
     setTimeout(() => {
       if (retryState.userAborted) {
         retryState.inGen = false;
+        emitGenSettled(curGenId, false, false, '用户已中止');
         return;
       }
       if (retryState.capturedErrors.length > 0) {
@@ -1991,6 +2065,7 @@
         retryState.userAborted = true;
         retryState.inGen = false;
         cancelPendingRetry(true);
+        emitGenSettled(curGenId, false, false, '生成被停止');
       }
     }, 250);
   };
@@ -2183,6 +2258,9 @@
       eventRemoveListener(tavern_events.CHAT_COMPLETION_SETTINGS_READY, handler);
     }
     parentDoc.getElementById('ctx2tool-style')?.remove();
+    try {
+      delete parentWin[CTX2TOOL_STATE_KEY];
+    } catch (_) {}
     parentDoc.getElementById('ctx2tool-wand-item')?.remove();
     parentDoc.getElementById('ctx2tool-float-btn')?.remove();
     parentDoc.getElementById('ctx2tool-backdrop')?.remove();
