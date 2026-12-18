@@ -645,7 +645,11 @@
   function updateWandLabel() {
     const label = parentDoc.getElementById('ctx2tool-wand-label');
     if (label) {
-      label.textContent = CONFIG.enabled ? '上下文转工具 (开)' : '上下文转工具 (关)';
+      if (CONFIG.enabled && parentWin.__STAPI_ACTIVE_PROFILE__?.toolCalling === false) {
+        label.textContent = '上下文转工具 (此渠道已跳过)';
+      } else {
+        label.textContent = CONFIG.enabled ? '上下文转工具 (开)' : '上下文转工具 (关)';
+      }
     }
   }
 
@@ -2120,7 +2124,12 @@
         return;
       }
 
-      // 2. 主 API 白名单过滤（按模型名 / custom_url / source 匹配）
+      // 1.5. 若 STAPI 当前活跃配置标记为不支持工具调用，自动跳过注入
+      if (parentWin.__STAPI_ACTIVE_PROFILE__?.toolCalling === false) {
+        return;
+      }
+
+      // 2. 主 API 白名单过滤（按模型名 / custom_url / reverse_proxy / source 匹配）
       const filterRaw = (CONFIG.apiFilter || '').trim();
       if (filterRaw) {
         const keywords = filterRaw
@@ -2128,7 +2137,7 @@
           .map((s) => s.trim().toLowerCase())
           .filter(Boolean);
         if (keywords.length > 0) {
-          const target = `${data.model || ''} ${data.custom_url || ''} ${data.chat_completion_source || ''}`.toLowerCase();
+          const target = `${data.model || ''} ${data.custom_url || ''} ${data.reverse_proxy || ''} ${data.chat_completion_source || ''}`.toLowerCase();
           if (!keywords.some((kw) => target.includes(kw))) {
             return;
           }
@@ -2250,10 +2259,14 @@
     eventOn(tavern_events.CHAT_COMPLETION_SETTINGS_READY, handler);
   }
 
+  const stapiActiveChangedHandler = () => updateWandLabel();
+  parentWin.addEventListener('stapi:active-changed', stapiActiveChangedHandler);
+
   globalThis.__ctx2toolCleanup = () => {
     if (wandTimer) clearTimeout(wandTimer);
     cancelPendingRetry(true);
     removeQrLogBtn();
+    parentWin.removeEventListener('stapi:active-changed', stapiActiveChangedHandler);
     parentDoc.removeEventListener('click', stopBtnClickHandler, true);
     if (wrappedFetch && parentWin.fetch === wrappedFetch) {
       parentWin.fetch = origFetch;
